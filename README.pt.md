@@ -14,10 +14,7 @@ Plataforma de e-commerce para farmácia online renderizada no servidor, desenvol
 ---
 
 ## Demo
-
-[![Demo do FarmasTerrae: página inicial, pesquisa de produtos, página de produto, carrinho e painel de administração](./docs/farmasterrae-demo.gif)](./docs/farmasterrae-demo.mp4)
-
-<sub>Clique na pré-visualização para abrir o vídeo em qualidade completa (MP4, 27 s).</sub>
+https://github.com/user-attachments/assets/333664ae-3078-4536-b0a1-0b96b454ad73
 
 ---
 
