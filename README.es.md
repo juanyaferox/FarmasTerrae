@@ -14,10 +14,7 @@ Plataforma e-commerce de farmacia online renderizada en servidor, construida con
 ---
 
 ## Demo
-
-[![Demo de FarmasTerrae: portada, búsqueda de productos, ficha de producto, carrito y panel de administración](./docs/farmasterrae-demo.gif)](./docs/farmasterrae-demo.mp4)
-
-<sub>Haz clic en la vista previa para abrir el vídeo en calidad completa (MP4, 27 s).</sub>
+https://github.com/user-attachments/assets/333664ae-3078-4536-b0a1-0b96b454ad73
 
 ---
 
