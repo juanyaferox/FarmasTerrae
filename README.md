@@ -16,9 +16,6 @@ Server-rendered online pharmacy e-commerce platform built with Java 21, Spring B
 ## Demo
 https://github.com/user-attachments/assets/333664ae-3078-4536-b0a1-0b96b454ad73
 
-
-<sub>Click the preview to open the full-quality video (MP4, 27 s).</sub>
-
 ---
 
 ## Design & Implementation Highlights
