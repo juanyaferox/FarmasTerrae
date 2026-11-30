@@ -14,8 +14,8 @@ Server-rendered online pharmacy e-commerce platform built with Java 21, Spring B
 ---
 
 ## Demo
+https://github.com/user-attachments/assets/333664ae-3078-4536-b0a1-0b96b454ad73
 
-[![FarmasTerrae demo: storefront, product search, product detail, cart and admin dashboard](./docs/farmasterrae-demo.gif)](./docs/farmasterrae-demo.mp4)
 
 <sub>Click the preview to open the full-quality video (MP4, 27 s).</sub>
 
