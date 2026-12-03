@@ -3,6 +3,7 @@ package com.iyg16260.farmasterrae.config;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.HeadersConfigurer;
@@ -10,17 +11,29 @@ import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
-import org.springframework.security.web.util.matcher.AntPathRequestMatcher;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.util.StringUtils;
 
 @Configuration
 @EnableWebSecurity
 public class SecurityConfig {
 
-    @Value ("${app.env:dev}") // por defecto desarollo
-    private String appEnv;
+    private static final String ADMIN_ROLE = "ADMIN";
+    private static final String USER_ROLE = "USER";
 
-    @Value ("${app.security}")
-    private String securityKey;
+    /** Only the dev profile enables the H2 console (H2 is not even on the production classpath). */
+    private final boolean h2ConsoleEnabled;
+    private final String h2ConsolePath;
+    private final String securityKey;
+
+    public SecurityConfig(
+            @Value("${spring.h2.console.enabled:false}") boolean h2ConsoleEnabled,
+            @Value("${spring.h2.console.path:/h2-console}") String h2ConsolePath,
+            @Value("${app.security}") String securityKey) {
+        this.h2ConsoleEnabled = h2ConsoleEnabled;
+        this.h2ConsolePath = h2ConsolePath;
+        this.securityKey = securityKey;
+    }
 
     @Bean
     public PasswordEncoder passwordEncoder() {
@@ -30,22 +43,19 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http,
                                                    UserDetailsService userDetailsService) throws Exception {
+        String h2ConsolePattern = h2ConsolePattern();
         http
                 .userDetailsService(userDetailsService)
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/admin/**").hasRole("ADMIN")
-                        .requestMatchers("/user/**").hasAnyRole("USER", "ADMIN")
+                        .requestMatchers("/admin/**").hasRole(ADMIN_ROLE)
+                        // Never public, whichever profile enables the console
+                        .requestMatchers(h2ConsolePattern).hasRole(ADMIN_ROLE)
+                        .requestMatchers("/user/**").hasAnyRole(USER_ROLE, ADMIN_ROLE)
                         .requestMatchers("/auth/changePassword/**").authenticated()
                         .requestMatchers("/order/**").authenticated()
                         .anyRequest().permitAll()
                 );
-        // Configuración para H2
-        if ("dev".equals(appEnv)) {
-            http.csrf(csrf ->
-                            csrf.ignoringRequestMatchers("/h2-console/**"))
-                    .headers(headers ->
-                            headers.frameOptions(HeadersConfigurer.FrameOptionsConfig::sameOrigin));
-        }
+        configureDevH2ConsoleIfEnabled(http, h2ConsolePattern);
         http.formLogin(form -> form
                         .loginPage("/auth")  // Configuramos la URL de la página de login personalizada
                         .defaultSuccessUrl("/", true)
@@ -54,7 +64,7 @@ public class SecurityConfig {
                 .logout(logout -> logout
                         .logoutUrl("/logout")
                         .logoutSuccessUrl("/auth?logout")
-                        .logoutRequestMatcher(new AntPathRequestMatcher("/logout", "GET"))
+                        .logoutRequestMatcher(PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/logout"))
                         .invalidateHttpSession(true)
                         .deleteCookies("JSESSIONID", "remember-me")
                         .permitAll()
@@ -83,5 +93,25 @@ public class SecurityConfig {
                         })
                 );
         return http.build();
+    }
+
+    private String h2ConsolePattern() {
+        return StringUtils.trimTrailingCharacter(h2ConsolePath, '/') + "/**";
+    }
+
+    /**
+     * The H2 console posts forms without CSRF tokens and renders inside frames.
+     * <p>
+     * Safe to relax here: it only applies when {@code spring.h2.console.enabled=true} (the local
+     * {@code dev} profile), the console stays restricted to {@code ROLE_ADMIN}, and H2 is excluded
+     * from the production JAR. CSRF protection remains on for every other path.
+     */
+    @SuppressWarnings("java:S4502")
+    private void configureDevH2ConsoleIfEnabled(HttpSecurity http, String h2ConsolePattern) throws Exception {
+        if (!h2ConsoleEnabled) {
+            return;
+        }
+        http.csrf(csrf -> csrf.ignoringRequestMatchers(h2ConsolePattern))
+                .headers(headers -> headers.frameOptions(HeadersConfigurer.FrameOptionsConfig::sameOrigin));
     }
 }

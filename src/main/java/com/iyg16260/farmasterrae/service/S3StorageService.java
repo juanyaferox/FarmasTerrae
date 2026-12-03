@@ -1,47 +1,38 @@
 package com.iyg16260.farmasterrae.service;
 
+import com.iyg16260.farmasterrae.config.AwsS3Properties;
 import org.apache.commons.io.FilenameUtils;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
-import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
-import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
-import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.time.Duration;
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
 public class S3StorageService {
 
-    @Autowired
-    private S3Client s3Client;
+    private final S3Client s3Client;
+    private final S3Presigner s3Presigner;
+    private final AwsS3Properties properties;
 
-    @Autowired
-    private S3Presigner s3Presigner;
-
-    @Value ("${aws.s3.bucket-name}")
-    private String bucketName;
-
-    @Value ("${aws.region}")
-    private String region;
-
-    @Value ("${aws.s3.endpoint:}")
-    private String s3Endpoint;
-
-    @Value ("${app.env:dev}")
-    private String appEnv;
+    public S3StorageService(S3Client s3Client, S3Presigner s3Presigner, AwsS3Properties properties) {
+        this.s3Client = s3Client;
+        this.s3Presigner = s3Presigner;
+        this.properties = properties;
+    }
 
     /**
      * Sube un archivo al bucket de S3 y devuelve la URL
@@ -51,71 +42,27 @@ public class S3StorageService {
      * @return La URL del archivo subido
      */
     public String uploadFile(MultipartFile file, String folder) {
-        try {
-            // Validar archivo
-            if (file.isEmpty()) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "El archivo está vacío");
-            }
-
-            // Generar nombre único para evitar colisiones
-            String extension = FilenameUtils.getExtension(file.getOriginalFilename());
-            String fileName = UUID.randomUUID().toString() + "." + extension;
-
-            // Añadir la carpeta si se especificó
-            String key = folder != null && !folder.isEmpty()
-                    ? folder + "/" + fileName
-                    : fileName;
-
-            // Configurar la petición de subida
-            PutObjectRequest putObjectRequest = PutObjectRequest.builder()
-                    .bucket(bucketName)
-                    .key(key)
-                    .contentType(file.getContentType())
-                    .build();
-
-            // Subir el archivo
-            s3Client.putObject(putObjectRequest, RequestBody.fromInputStream(file.getInputStream(), file.getSize()));
-
-            // Construir y devolver la URL
-            if ("dev".equalsIgnoreCase(appEnv) && s3Endpoint != null && !s3Endpoint.isBlank()) {
-                // En caso de usar docker compose
-                String fixedEndpoint = s3Endpoint.replace("http://minio:9000", "http://localhost:9000");
-                return fixedEndpoint + "/" + bucketName + "/" + key;
-            } else {
-                // URL pública de AWS S3 (si el bucket es público o tiene políticas adecuadas)
-                return "https://" + bucketName + ".s3." + region + ".amazonaws.com/" + key;
-            }
-
-        } catch (IOException e) {
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Error al procesar el archivo", e);
-        } catch (S3Exception e) {
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Error al subir a S3: " + e.getMessage(), e);
-        }
+        rejectEmptyFile(file);
+        String key = buildObjectKey(folder, file.getOriginalFilename());
+        putObject(key, file);
+        return buildObjectUrl(key);
     }
 
     /**
-     * Elimina un archivo de S3 basado en su URL
+     * Elimina un archivo de S3 a partir de su URL (o de su clave)
      *
-     * @param fileUrl La URL completa del archivo a eliminar
+     * @param fileUrl La URL completa del archivo a eliminar, o directamente su clave
      */
     public void deleteFile(String fileUrl) {
+        String key = extractKeyFromUrl(fileUrl);
+        if (key == null) {
+            return;
+        }
         try {
-            // Extraer la clave del archivo desde la URL
-            String key = fileUrl.substring(fileUrl.indexOf(bucketName) + bucketName.length() + 1);
-
-            // Configurar la petición de eliminación
-            DeleteObjectRequest deleteRequest = DeleteObjectRequest.builder()
-                    .bucket(bucketName)
-                    .key(key)
-                    .build();
-
-            // Eliminar el archivo
-            s3Client.deleteObject(deleteRequest);
-
+            s3Client.deleteObject(request -> request.bucket(properties.bucketName()).key(key));
         } catch (S3Exception e) {
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Error al eliminar de S3: " + e.getMessage(), e);
-        } catch (Exception e) {
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Error al procesar la URL del archivo", e);
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "Error al eliminar de S3: " + e.getMessage(), e);
         }
     }
 
@@ -128,70 +75,110 @@ public class S3StorageService {
      */
     public String generatePresignedUrl(String key, Duration duration) {
         try {
-            // Construye la petición de descarga
-            GetObjectRequest getObjectRequest = GetObjectRequest.builder()
-                    .bucket(bucketName)
-                    .key(key)
-                    .build();
-
-            // Construye la petición de prefirmado
-            GetObjectPresignRequest presignRequest = GetObjectPresignRequest.builder()
-                    .signatureDuration(duration)
-                    .getObjectRequest(getObjectRequest)
-                    .build();
-
-            // Genera y devuelve la URL firmada
-            return s3Presigner.presignGetObject(presignRequest).url().toString();
-
+            return s3Presigner.presignGetObject(presign -> presign
+                            .signatureDuration(duration)
+                            .getObjectRequest(get -> get.bucket(properties.bucketName()).key(key)))
+                    .url()
+                    .toString();
         } catch (S3Exception e) {
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Error al generar URL firmada: " + e.getMessage(), e);
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "Error al generar URL firmada: " + e.getMessage(), e);
         }
     }
 
+    /**
+     * Resolves the object key from a stored image path: a plain key, a virtual-hosted AWS URL
+     * ({@code https://bucket.s3.region.amazonaws.com/key}) or a path-style URL
+     * ({@code http://host/bucket/key}, as used by MinIO). URLs of another bucket are returned unchanged.
+     *
+     * @return the object key, or {@code null} when there is no path
+     */
     public String extractKeyFromUrl(String fileUrl) {
-        if (fileUrl == null || fileUrl.isEmpty()) {
+        if (!StringUtils.hasLength(fileUrl)) {
             return null;
         }
-
-        // Si ya es solo la clave
         if (!fileUrl.startsWith("http")) {
             return fileUrl;
         }
-
-        if ("dev".equalsIgnoreCase(appEnv)) {
-            // Busca "bucketName/" en la URL y devuelve lo que venga después
-            if (!fileUrl.contains(bucketName + "/")) {
-                return fileUrl.substring(fileUrl.indexOf(bucketName + "/") + bucketName.length() + 1);
-            }
+        URI uri = parseUrl(fileUrl);
+        String path = stripLeadingSlash(uri.getPath());
+        if (isVirtualHostedBucketHost(uri.getHost())) {
+            return path;
         }
+        return keyAfterBucketSegment(path).orElse(fileUrl);
+    }
 
+    private static void rejectEmptyFile(MultipartFile file) {
+        if (file.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "El archivo está vacío");
+        }
+    }
+
+    /** Unique name (avoids collisions), optionally inside {@code folder}. */
+    private static String buildObjectKey(String folder, String originalFilename) {
+        String fileName = UUID.randomUUID() + "." + FilenameUtils.getExtension(originalFilename);
+        if (!StringUtils.hasLength(folder)) {
+            return fileName;
+        }
+        return folder + "/" + fileName;
+    }
+
+    private void putObject(String key, MultipartFile file) {
+        PutObjectRequest request = PutObjectRequest.builder()
+                .bucket(properties.bucketName())
+                .key(key)
+                .contentType(file.getContentType())
+                .build();
+        try (InputStream content = file.getInputStream()) {
+            s3Client.putObject(request, RequestBody.fromInputStream(content, file.getSize()));
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Error al procesar el archivo", e);
+        } catch (S3Exception e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "Error al subir a S3: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * URL stored for an uploaded object: path-style on the public address of a custom endpoint
+     * (MinIO), otherwise the virtual-hosted AWS S3 URL. Images are always served through presigned
+     * URLs, so the bucket can stay private.
+     */
+    private String buildObjectUrl(String key) {
+        if (properties.hasCustomEndpoint()) {
+            return properties.effectivePublicEndpoint() + "/" + properties.bucketName() + "/" + key;
+        }
+        return "https://" + properties.bucketName() + ".s3." + properties.region() + ".amazonaws.com/" + key;
+    }
+
+    private static URI parseUrl(String fileUrl) {
         try {
-            URI uri = new URI(fileUrl);
-            String host = uri.getHost();
-            String path = uri.getPath();
-            String normalizedPath = path.startsWith("/") ? path.substring(1) : path;
-
-            if (host != null && host.startsWith(bucketName + ".s3.")) {
-                return normalizedPath;
-            }
-
-            if (host != null && (host.equals("s3.amazonaws.com")
-                    || (host.startsWith("s3.") && host.endsWith(".amazonaws.com")))) {
-                String[] parts = normalizedPath.split("/", 2);
-                if (parts.length == 2 && parts[0].equals(bucketName)) {
-                    return parts[1];
-                }
-            }
-
-            String[] parts = normalizedPath.split("/", 2);
-            if (parts.length == 2 && parts[0].equals(bucketName)) {
-                return parts[1];
-            }
-
+            return new URI(fileUrl);
         } catch (URISyntaxException e) {
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Error al obtener la imagen");
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Error al obtener la imagen", e);
         }
+    }
 
-        return fileUrl;
+    private static String stripLeadingSlash(String path) {
+        if (path == null) {
+            return "";
+        }
+        if (path.startsWith("/")) {
+            return path.substring(1);
+        }
+        return path;
+    }
+
+    private boolean isVirtualHostedBucketHost(String host) {
+        return host != null && host.startsWith(properties.bucketName() + ".s3.");
+    }
+
+    /** Path-style URLs (AWS or MinIO) put the bucket in the first path segment. */
+    private Optional<String> keyAfterBucketSegment(String path) {
+        String[] segments = path.split("/", 2);
+        if (segments.length == 2 && segments[0].equals(properties.bucketName())) {
+            return Optional.of(segments[1]);
+        }
+        return Optional.empty();
     }
 }
