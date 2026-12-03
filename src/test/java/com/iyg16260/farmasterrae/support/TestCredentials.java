@@ -17,6 +17,7 @@ public final class TestCredentials {
     private static final String VALID_PREFIX = "Aa1";
     private static final int VALID_LENGTH = 16;
     private static final int TOO_LONG_REPETITIONS = 5;
+    private static final int UTF8_HEAVY_REPETITIONS = 37;
 
     private TestCredentials() {
     }
@@ -55,6 +56,21 @@ public final class TestCredentials {
 
     public static String withControlCharacter() {
         return validCredential() + '\t';
+    }
+
+    /** Valid shape whose letters include non-ASCII ones (upper and lower case enye). */
+    public static String withUnicodeLetters() {
+        return "\u00D1\u00F1" + "1" + hex(VALID_LENGTH - 3);
+    }
+
+    /** Valid shape that also contains a space and symbols. */
+    public static String withSpacesAndSymbols() {
+        return VALID_PREFIX + " !#" + hex(VALID_LENGTH - 6);
+    }
+
+    /** Forty characters (within the 64 limit) that take 77 UTF-8 bytes, above the 72-byte BCrypt limit. */
+    public static String exceedingUtf8Limit() {
+        return VALID_PREFIX + "\u00F1".repeat(UTF8_HEAVY_REPETITIONS);
     }
 
     /** Random lowercase hexadecimal string of the requested length. */
