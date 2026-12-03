@@ -454,6 +454,10 @@
   color: var(--ft-slate);
 }
 
+.ft-hint.ft-error {
+  color: var(--ft-danger);
+}
+
 .ft-stepper {
   display: inline-flex;
   align-items: center;
