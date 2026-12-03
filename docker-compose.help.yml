@@ -52,6 +52,8 @@ services:
       - SPRING_PROFILES_ACTIVE=prodminio
       # Passed through from the environment (or .env); there are no fallback secrets
       - SECRET_KEY
+      # Password reset links point at the published 127.0.0.1:8080 port unless overridden
+      - APP_BASE_URL=${APP_BASE_URL:-http://localhost:8080}
       - DB_NAME
       - DB_USERNAME
       - DB_PASSWORD

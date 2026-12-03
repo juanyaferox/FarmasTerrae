@@ -40,7 +40,7 @@ https://github.com/user-attachments/assets/333664ae-3078-4536-b0a1-0b96b454ad73
 
 - **Shopping Cart & Checkout** — Session-backed cart (`SessionCart`) with add, increment, decrement, remove, and clear operations, live stock validation, prefilled shipping details, multiple payment options (credit card, PayPal, bank transfer), and end-to-end order status tracking across customer and admin views.
 
-- **Authentication & Account Recovery** — Spring Security 6 login by username or email, BCrypt password hashing, 7-day `remember-me` cookies, session fixation migration, single concurrent session policy, Gmail SMTP password recovery, and authenticated password updates with complexity checks.
+- **Authentication & Account Recovery** — Spring Security 6 login by username or email, BCrypt password hashing, 7-day `remember-me` cookies, session fixation migration, single concurrent session policy, single-use hashed password reset links sent through Gmail SMTP, and authenticated password updates that verify the current password (12-64 characters with uppercase, lowercase, and a digit).
 
 - **Customer Dashboard (`/user/dashboard`)** — Profile editing, paginated order history with line-item details, and verified product reviews limited to purchased items.
 
@@ -115,7 +115,7 @@ Sample profiles, users, products, orders, and reviews are seeded automatically v
 
 Starts **MySQL 8.0**, **Spring Boot** (`prod` profile), and **Nginx** with HTTP-to-HTTPS redirection. Only Nginx publishes ports (`80` and `443`); MySQL and the application are reachable on the internal Docker network only.
 
-1. Copy [`.env.example`](.env.example) to `.env` and set all production variables (`SPRING_PROFILES_ACTIVE=prod`, `SECRET_KEY`, `DB_*`, `MYSQL_ROOT_PASSWORD`, `EMAIL`, `PASSWORD`, `AWS_REGION`, `AWS_BUCKET`), plus `ADMIN_BOOTSTRAP_USERNAME`, `ADMIN_BOOTSTRAP_EMAIL`, and `ADMIN_BOOTSTRAP_PASSWORD` for the first start (reference: [`docs/env-vars-for-prod.md`](docs/env-vars-for-prod.md)).
+1. Copy [`.env.example`](.env.example) to `.env` and set all production variables (`SPRING_PROFILES_ACTIVE=prod`, `SECRET_KEY`, `APP_BASE_URL`, `DB_*`, `MYSQL_ROOT_PASSWORD`, `EMAIL`, `PASSWORD`, `AWS_REGION`, `AWS_BUCKET`), plus `ADMIN_BOOTSTRAP_USERNAME`, `ADMIN_BOOTSTRAP_EMAIL`, and `ADMIN_BOOTSTRAP_PASSWORD` for the first start (reference: [`docs/env-vars-for-prod.md`](docs/env-vars-for-prod.md)).
 
 2. Provide your TLS certificate and private key under `./ssl/` (gitignored and mounted read-only; no certificate ships with the repository):
    - `ssl/farmasterrae.crt`
@@ -170,7 +170,8 @@ Reference template: [`.env.example`](.env.example).
 | Variable | Profiles | Default | Description |
 | --- | --- | --- | --- |
 | `SPRING_PROFILES_ACTIVE` | `prod` | `prod` (`Dockerfile`) | Active Spring profile (`prod` on AWS; fixed to `prodminio` in `docker-compose.help.yml`). |
-| `SECRET_KEY` | `prod`, `prodminio` | *(required)* | Signing key for 7-day `remember-me` cookies (`app.security`). |
+| `SECRET_KEY` | `prod`, `prodminio` | *(required)* | Signing key (at least 32 characters) for persistent 7-day `remember-me` cookies (`app.security`). |
+| `APP_BASE_URL` | `prod`, `prodminio` | *(required)* / `http://localhost:8080` | Public origin used in password reset links (`app.base-url`). |
 | `DB_NAME` | `prod`, `prodminio` | `farmasterrae` | MySQL database name. |
 | `DB_HOST` | `prod`, `prodminio` | `localhost` / `db` | MySQL host (`localhost` in `prod`, `db` in `prodminio` / Compose). |
 | `DB_PORT` | `prod`, `prodminio` | `3306` | MySQL port. |
@@ -203,7 +204,7 @@ Reference template: [`.env.example`](.env.example).
 | --- | --- | --- |
 | **Public** | `/`, `/products`, `/products/categories`, `/products/{reference}` | Storefront, category directory, catalog search, and product details |
 | **Public** | `/cart`, `/cart/add/{ref}`, `/cart/increase/{ref}`, `/cart/decrease/{ref}`, `/cart/remove/{ref}`, `/cart/clear` | Session shopping cart operations |
-| **Public** | `/auth`, `/auth/register`, `/auth/forgotPassword`, `/logout` | Login, registration, password recovery, and logout |
+| **Public** | `/auth`, `/auth/register`, `/auth/forgotPassword`, `/auth/resetPassword`, `/logout` | Login, registration, password recovery, and logout |
 | **Authenticated** | `/order`, `/order/confirm`, `/auth/changePassword` | Checkout, order confirmation, and password update |
 | **`USER` or `ADMIN`** | `/user/dashboard`, `/user/dashboard/info-user`, `/user/dashboard/orders`, `/user/dashboard/orders/{id}`, `/user/dashboard/reviews` | Profile management, personal order history, and product reviews |
 | **`ADMIN` only** | `/admin/dashboard`, `/admin/dashboard/products`, `/admin/dashboard/orders`, `/admin/dashboard/users` | Back-office management of catalog, orders, and user accounts |

@@ -40,7 +40,7 @@ https://github.com/user-attachments/assets/333664ae-3078-4536-b0a1-0b96b454ad73
 
 - **Carrinho e Checkout** — Carrinho em sessão (`SessionCart`) com operações de adicionar, aumentar, diminuir, remover e limpar, validação de stock em tempo real, dados de envio pré-preenchidos, múltiplos métodos de pagamento (cartão de crédito, PayPal, transferência bancária) e acompanhamento completo de estados nas áreas de cliente e administração.
 
-- **Autenticação e Recuperação de Conta** — Login com Spring Security 6 por nome de utilizador ou email, encriptação BCrypt, cookies `remember-me` de 7 dias, proteção contra session fixation, política de 1 sessão simultânea, recuperação de palavra-passe via Gmail SMTP e atualização autenticada com validação de complexidade.
+- **Autenticação e Recuperação de Conta** — Login com Spring Security 6 por nome de utilizador ou email, encriptação BCrypt, cookies `remember-me` de 7 dias, proteção contra session fixation, política de 1 sessão simultânea, links de recuperação de uso único (guardados com hash) enviados via Gmail SMTP e alteração autenticada de palavra-passe que verifica a atual (12-64 caracteres com maiúsculas, minúsculas e um dígito).
 
 - **Painel de Cliente (`/user/dashboard`)** — Edição de perfil, histórico paginado de encomendas com detalhe por artigo e avaliações verificadas limitadas a artigos comprados.
 
@@ -115,7 +115,7 @@ Perfis, utilizadores, produtos, encomendas e avaliações de exemplo são carreg
 
 Inicia **MySQL 8.0**, **Spring Boot** (perfil `prod`) e **Nginx** com redirecionamento HTTP para HTTPS. Apenas o Nginx publica portas (`80` e `443`); o MySQL e a aplicação só são acessíveis na rede interna do Docker.
 
-1. Copie [`.env.example`](.env.example) para `.env` e preencha todas as variáveis de produção (`SPRING_PROFILES_ACTIVE=prod`, `SECRET_KEY`, `DB_*`, `MYSQL_ROOT_PASSWORD`, `EMAIL`, `PASSWORD`, `AWS_REGION`, `AWS_BUCKET`), além de `ADMIN_BOOTSTRAP_USERNAME`, `ADMIN_BOOTSTRAP_EMAIL` e `ADMIN_BOOTSTRAP_PASSWORD` para o primeiro arranque (referência: [`docs/env-vars-for-prod.md`](docs/env-vars-for-prod.md)).
+1. Copie [`.env.example`](.env.example) para `.env` e preencha todas as variáveis de produção (`SPRING_PROFILES_ACTIVE=prod`, `SECRET_KEY`, `APP_BASE_URL`, `DB_*`, `MYSQL_ROOT_PASSWORD`, `EMAIL`, `PASSWORD`, `AWS_REGION`, `AWS_BUCKET`), além de `ADMIN_BOOTSTRAP_USERNAME`, `ADMIN_BOOTSTRAP_EMAIL` e `ADMIN_BOOTSTRAP_PASSWORD` para o primeiro arranque (referência: [`docs/env-vars-for-prod.md`](docs/env-vars-for-prod.md)).
 
 2. Coloque o certificado TLS e a chave privada em `./ssl/` (ignorado pelo Git e montado só de leitura; o repositório não inclui nenhum certificado):
    - `ssl/farmasterrae.crt`
@@ -170,7 +170,8 @@ Modelo de referência: [`.env.example`](.env.example).
 | Variável | Perfis | Predefinição | Descrição |
 | --- | --- | --- | --- |
 | `SPRING_PROFILES_ACTIVE` | `prod` | `prod` (`Dockerfile`) | Perfil Spring ativo (`prod` na AWS; fixo em `prodminio` no `docker-compose.help.yml`). |
-| `SECRET_KEY` | `prod`, `prodminio` | *(obrigatória)* | Chave secreta para assinar cookies `remember-me` de 7 dias (`app.security`). |
+| `SECRET_KEY` | `prod`, `prodminio` | *(obrigatória)* | Chave de assinatura (mínimo 32 caracteres) para os cookies persistentes `remember-me` de 7 dias (`app.security`). |
+| `APP_BASE_URL` | `prod`, `prodminio` | *(obrigatória)* / `http://localhost:8080` | Origem pública usada nos links de recuperação de palavra-passe (`app.base-url`). |
 | `DB_NAME` | `prod`, `prodminio` | `farmasterrae` | Nome da base de dados MySQL. |
 | `DB_HOST` | `prod`, `prodminio` | `localhost` / `db` | Host MySQL (`localhost` em `prod`, `db` em `prodminio` / Compose). |
 | `DB_PORT` | `prod`, `prodminio` | `3306` | Porta MySQL. |
@@ -203,7 +204,7 @@ Modelo de referência: [`.env.example`](.env.example).
 | --- | --- | --- |
 | **Público** | `/`, `/products`, `/products/categories`, `/products/{reference}` | Loja, diretório de categorias, pesquisa e detalhe de produto |
 | **Público** | `/cart`, `/cart/add/{ref}`, `/cart/increase/{ref}`, `/cart/decrease/{ref}`, `/cart/remove/{ref}`, `/cart/clear` | Operações do carrinho em sessão |
-| **Público** | `/auth`, `/auth/register`, `/auth/forgotPassword`, `/logout` | Login, registo, recuperação de palavra-passe e logout |
+| **Público** | `/auth`, `/auth/register`, `/auth/forgotPassword`, `/auth/resetPassword`, `/logout` | Login, registo, recuperação de palavra-passe e logout |
 | **Autenticado** | `/order`, `/order/confirm`, `/auth/changePassword` | Checkout, confirmação de encomenda e alteração de palavra-passe |
 | **`USER` ou `ADMIN`** | `/user/dashboard`, `/user/dashboard/info-user`, `/user/dashboard/orders`, `/user/dashboard/orders/{id}`, `/user/dashboard/reviews` | Gestão de perfil, histórico de encomendas e avaliações |
 | **`ADMIN`** | `/admin/dashboard`, `/admin/dashboard/products`, `/admin/dashboard/orders`, `/admin/dashboard/users` | Gestão administrativa de catálogo, encomendas e utilizadores |

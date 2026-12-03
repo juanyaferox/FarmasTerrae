@@ -8,8 +8,12 @@ Never commit real values. `.env` is gitignored and excluded from the Docker buil
 # Spring profile
 export SPRING_PROFILES_ACTIVE="prod"
 
-# Remember-me cookie signing key (required, no default): openssl rand -base64 48
+# Persistent remember-me signing key (required, >= 32 characters, no default): openssl rand -base64 48
+# The app refuses to start when it is missing, shorter than 32 characters or a known placeholder.
 export SECRET_KEY="<remember-me-signing-key>"
+
+# Public origin used to build password reset links (required, no default; scheme and host, no trailing slash)
+export APP_BASE_URL="https://<your-domain>"
 
 # MySQL (DB_USERNAME and DB_PASSWORD are required; there is no root/empty fallback)
 export DB_NAME="farmasterrae"
@@ -22,7 +26,8 @@ export DB_SSL_MODE="PREFERRED"               # optional: PREFERRED (default), RE
 export HIBERNATE_DDL_AUTO="update"           # optional: default update; use validate once the schema exists
 
 # First ADMIN account (optional). Created on startup only if all three are set and no ADMIN exists.
-# Password rules: currently 6-20 letters/digits with at least one uppercase letter and one digit.
+# Password rules: 12-64 characters with at least one uppercase letter, one lowercase letter and one digit
+# (symbols and spaces are allowed).
 # Remove these values after the first successful start.
 export ADMIN_BOOTSTRAP_USERNAME="admin"
 export ADMIN_BOOTSTRAP_EMAIL="admin@example.com"
