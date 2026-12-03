@@ -7,7 +7,7 @@ import com.iyg16260.farmasterrae.model.User;
 import com.iyg16260.farmasterrae.repository.ProfileRepository;
 import com.iyg16260.farmasterrae.repository.UserRepository;
 import com.iyg16260.farmasterrae.spec.UserSpecification;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.hibernate.Hibernate;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -15,39 +15,54 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
-import java.util.Optional;
 
 @Service
 public class UserService implements UserDetailsService {
 
-    @Autowired
-    UserRepository userRepository;
+    private static final int PAGE_SIZE_ADMIN = 9;
+    private static final String ADMIN_PROFILE = "ADMIN";
+    private static final String USER_NOT_FOUND = "Usuario no encontrado";
 
-    @Autowired
-    ProfileRepository profileRepository;
+    private final UserRepository userRepository;
+    private final ProfileRepository profileRepository;
+    private final UserMapper userMapper;
+    private final SessionRevocationService sessionRevocationService;
 
-    @Autowired
-    UserMapper userMapper;
-
-    private final int PAGE_SIZE_ADMIN = 9;
+    public UserService(UserRepository userRepository, ProfileRepository profileRepository, UserMapper userMapper,
+                       SessionRevocationService sessionRevocationService) {
+        this.userRepository = userRepository;
+        this.profileRepository = profileRepository;
+        this.userMapper = userMapper;
+        this.sessionRevocationService = sessionRevocationService;
+    }
 
     /**
-     * Obtiene todos los perfiles disponibles en el sistema
+     * Carga el usuario activo cuyo nombre de usuario o email coincide con el identificador recibido
+     * (sin distinguir mayúsculas ni espacios exteriores)
      *
-     * @return lista de perfiles
+     * @param usernameOrEmail nombre de usuario o email introducido en el login
+     * @return usuario encontrado
+     * @throws UsernameNotFoundException si el identificador está vacío o no corresponde a ningún usuario
      */
     @Override
-    public UserDetails loadUserByUsername(String usernameOrEmail) throws ResponseStatusException {
-        return userRepository.findByUsername(usernameOrEmail)
-                .or(() -> userRepository.findByEmail(usernameOrEmail))
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Usuario o email no encontrado"));
+    public UserDetails loadUserByUsername(String usernameOrEmail) {
+        String identifier = normalize(usernameOrEmail);
+        if (!StringUtils.hasText(identifier)) {
+            throw new UsernameNotFoundException(USER_NOT_FOUND);
+        }
+        return userRepository.findByUsername(identifier)
+                .or(() -> userRepository.findByEmail(identifier))
+                .orElseThrow(() -> new UsernameNotFoundException(USER_NOT_FOUND));
     }
 
     /**
@@ -57,10 +72,10 @@ public class UserService implements UserDetailsService {
      * @return usuario DTO encontrado
      * @throws ResponseStatusException CONFLICT si no se encuentra el usuario
      */
-    public UserDTO getUserById(long id) throws ResponseStatusException {
+    public UserDTO getUserById(long id) {
         return userMapper.userToUserDTO(
                 userRepository.findById(id)
-                        .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Usuario no encontrado"))
+                        .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, USER_NOT_FOUND))
         );
     }
 
@@ -71,10 +86,10 @@ public class UserService implements UserDetailsService {
      * @return usuario DTO encontrado
      * @throws ResponseStatusException CONFLICT si no se encuentra el usuario
      */
-    public UserDTO getUserByUsername(String username) throws ResponseStatusException {
+    public UserDTO getUserByUsername(String username) {
         return userMapper.userToUserDTO(
                 userRepository.findByUsername(username)
-                        .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Usuario no encontrado"))
+                        .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, USER_NOT_FOUND))
         );
     }
 
@@ -85,132 +100,63 @@ public class UserService implements UserDetailsService {
      * @return página de usuarios DTO
      */
     public Page<UserDTO> getAllUsers(int page, String keyword, String sort, String dir) {
-        Sort sortOrder = Sort.unsorted();
-        if (sort != null) {
-            Sort.Direction direction = "desc".equals(dir) ? Sort.Direction.DESC : Sort.Direction.ASC;
-            sortOrder = Sort.by(direction, sort);
-        }
-
         Specification<User> spec = new UserSpecification()
                 .searchLike(keyword);
 
-        return userRepository.findAll(spec, PageRequest.of(page, PAGE_SIZE_ADMIN, sortOrder))
-                .map(user -> userMapper.userToUserDTO(user));
+        return userRepository.findAll(spec, PageRequest.of(page, PAGE_SIZE_ADMIN, buildSort(sort, dir)))
+                .map(userMapper::userToUserDTO);
     }
 
     /**
      * Actualiza la información de un usuario por su id
      *
      * @param id          id del usuario a actualizar
-     * @param userDetails DTO con los datos actualizados del usuario
+     * @param userDetails DTO con los datos actualizados del usuario (sin tipo conserva el perfil actual)
      * @return usuario actualizado
-     * @throws ResponseStatusException NOT_FOUND si no se encuentra el usuario
+     * @throws ResponseStatusException NOT_FOUND si no se encuentra el usuario, CONFLICT si el username o
+     *                                 email ya existen
      */
-    public User updateUserById(long id, UserDTO userDetails) throws ResponseStatusException {
-        User userDB = userRepository.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Usuario no encontrado"));
-        if (userDetails.getType() == null)
-            userDetails.setType(userDB.getProfile().getType());
-        return userRepository.save(
-                validateUserDTOAndReturnUserModified(userDB, userDetails)
-        );
+    @Transactional
+    public User updateUserById(long id, UserDTO userDetails) {
+        return applyUserUpdate(findExistingUserById(id), userDetails);
     }
 
     /**
      * Actualiza la información de un usuario por su nombre de usuario
      *
-     * @param userDetails DTO con los datos actualizados del usuario
+     * @param userDetails DTO con los datos actualizados del usuario (sin tipo conserva el perfil actual)
      * @param oldUsername nombre de usuario actual
      * @return usuario actualizado
-     * @throws ResponseStatusException NOT_FOUND si no se encuentra el usuario
+     * @throws ResponseStatusException NOT_FOUND si no se encuentra el usuario, CONFLICT si el username o
+     *                                 email ya existen
      */
-    public User updateUserByUsername(UserDTO userDetails, String oldUsername) throws ResponseStatusException {
-        User userDB = userRepository.findByUsername(oldUsername)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Usuario no encontrado"));
-        return userRepository.save(
-                validateUserDTOAndReturnUserModified(userDB, userDetails)
-        );
-    }
-
-    /**
-     * Valida los datos del DTO y actualiza el usuario correspondiente
-     *
-     * @param user        usuario existente a modificar
-     * @param userDetails DTO con los nuevos datos
-     * @return usuario modificado y validado
-     * @throws ResponseStatusException CONFLICT si el username o email ya existen
-     */
-    private User validateUserDTOAndReturnUserModified(User user, UserDTO userDetails) throws ResponseStatusException {
-
-        if (!Objects.equals(user.getUsername(), userDetails.getUsername())
-                && userRepository.existsByUsername(userDetails.getUsername())) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Nombre de usuario ya existente en la BBDD");
-        }
-        if (!Objects.equals(user.getEmail(), userDetails.getEmail())
-                && userRepository.existsByEmail(userDetails.getEmail())) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Email ya existente en la BBDD");
-        }
-        userMapper.updateUserFromUserDTO(userDetails, user);
-        user.setProfile(profileRepository.findByType(userDetails.getType()));
-        return user;
+    @Transactional
+    public User updateUserByUsername(UserDTO userDetails, String oldUsername) {
+        return applyUserUpdate(findExistingUserByUsername(oldUsername), userDetails);
     }
 
     /**
      * Elimina un usuario por su id mediante anonimización
      *
      * @param id id del usuario a eliminar
-     * @throws ResponseStatusException NOT_FOUND si no se encuentra el usuario
+     * @throws ResponseStatusException NOT_FOUND si no se encuentra el usuario, BAD_REQUEST si es el último
+     *                                 administrador
      */
-    public void deleteUserById(long id) throws ResponseStatusException {
-        var userOpt = userRepository.findById(id);
-        userRepository.save(validateUserForDelete(userOpt));
+    @Transactional
+    public void deleteUserById(long id) {
+        softDeleteUser(findExistingUserById(id));
     }
 
     /**
      * Elimina un usuario por su nombre de usuario mediante anonimización
      *
      * @param username nombre de usuario del usuario a eliminar
-     * @throws ResponseStatusException NOT_FOUND si no se encuentra el usuario
+     * @throws ResponseStatusException NOT_FOUND si no se encuentra el usuario, BAD_REQUEST si es el último
+     *                                 administrador
      */
-    public void deleteUserByUsername(String username) throws ResponseStatusException {
-        var userOpt = userRepository.findByUsername(username);
-        userRepository.save(validateUserForDelete(userOpt));
-    }
-
-    /**
-     * Valida si un usuario puede ser eliminado y lo prepara para anonimización
-     *
-     * @param userOpt usuario opcional a validar
-     * @return usuario anonimizado
-     * @throws ResponseStatusException BAD_REQUEST si es el último admin, NOT_FOUND si no existe
-     */
-    private User validateUserForDelete(Optional<User> userOpt) throws ResponseStatusException {
-        if (userOpt.isPresent()) {
-            User user = userOpt.get();
-            String userProfileType = user.getProfile().getType();
-
-            if (Objects.equals(userProfileType, "ADMIN")
-                    && userRepository.findAllByProfileType(userProfileType).size() <= 1)
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Tiene que existir al menos un administrador");
-
-            return anonymize(user);
-        } else {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Usuario no encontrado");
-        }
-    }
-
-    /**
-     * Anonimiza los datos de un usuario para cumplir con políticas de eliminación
-     *
-     * @param u usuario a anonimizar
-     * @return usuario con datos anonimizados
-     */
-    public User anonymize(User u) {
-        u.setUsername("deleted_" + u.getId());
-        u.setEmail("deleted_" + u.getId() + "@example.com");
-        u.setPhone(null);
-        u.setAddress(null);
-        u.setDeletedAt(LocalDateTime.now());
-        return u;
+    @Transactional
+    public void deleteUserByUsername(String username) {
+        softDeleteUser(findExistingUserByUsername(username));
     }
 
     /**
@@ -222,9 +168,9 @@ public class UserService implements UserDetailsService {
      */
     @Transactional
     public User getUser(long userId) {
-        User user = userRepository.findById(userId).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found"));
-        // Forzamos la inicialización de la colección mientras la sesión está abierta
-        user.getOrderList().size();
+        User user = findExistingUserById(userId);
+        // Inicializa la colección mientras la sesión de Hibernate sigue abierta
+        Hibernate.initialize(user.getOrderList());
         return user;
     }
 
@@ -237,6 +183,85 @@ public class UserService implements UserDetailsService {
         return profileRepository.findAll();
     }
 
+    private User findExistingUserById(long id) {
+        return userRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, USER_NOT_FOUND));
+    }
+
+    private User findExistingUserByUsername(String username) {
+        return userRepository.findByUsername(username)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, USER_NOT_FOUND));
+    }
+
+    /**
+     * Copia los datos del DTO (sin modificarlo) y revoca las sesiones si cambia el rol o el nombre de usuario
+     */
+    private User applyUserUpdate(User user, UserDTO userDetails) {
+        String previousUsername = user.getUsername();
+        String previousRole = user.getProfile().getType();
+        String targetRole = userDetails.getType() != null ? userDetails.getType() : previousRole;
+        copyUserDetails(user, userDetails, targetRole);
+        User updated = userRepository.save(user);
+        if (!Objects.equals(previousRole, targetRole) || !Objects.equals(previousUsername, user.getUsername())) {
+            sessionRevocationService.revokeAllSessions(user, previousUsername);
+        }
+        return updated;
+    }
+
+    private void copyUserDetails(User user, UserDTO userDetails, String targetRole) {
+        String targetUsername = normalize(userDetails.getUsername());
+        String targetEmail = normalize(userDetails.getEmail());
+        ensureIdentityAvailable(user, targetUsername, targetEmail);
+        userMapper.updateUserFromUserDTO(userDetails, user);
+        user.setUsername(targetUsername);
+        user.setEmail(targetEmail);
+        user.setProfile(profileRepository.findByType(targetRole));
+    }
+
+    private void ensureIdentityAvailable(User user, String targetUsername, String targetEmail) {
+        if (!Objects.equals(user.getUsername(), targetUsername) && userRepository.existsByUsername(targetUsername)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Nombre de usuario ya existente en la BBDD");
+        }
+        if (!Objects.equals(user.getEmail(), targetEmail) && userRepository.existsByEmail(targetEmail)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Email ya existente en la BBDD");
+        }
+    }
+
+    private void softDeleteUser(User user) {
+        ensureNotLastAdministrator(user);
+        String previousUsername = user.getUsername();
+        anonymize(user);
+        sessionRevocationService.revokeAllSessions(user, previousUsername);
+        userRepository.save(user);
+    }
+
+    private void ensureNotLastAdministrator(User user) {
+        if (ADMIN_PROFILE.equals(user.getProfile().getType())
+                && userRepository.findAllByProfileType(ADMIN_PROFILE).size() <= 1) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Tiene que existir al menos un administrador");
+        }
+    }
+
+    /**
+     * Anonimiza los datos de un usuario para cumplir con políticas de eliminación
+     */
+    private static void anonymize(User user) {
+        user.setUsername("deleted_" + user.getId());
+        user.setEmail("deleted_" + user.getId() + "@example.com");
+        user.setPhone(null);
+        user.setAddress(null);
+        user.setDeletedAt(LocalDateTime.now());
+    }
+
+    private static Sort buildSort(String sort, String dir) {
+        if (sort == null) {
+            return Sort.unsorted();
+        }
+        Sort.Direction direction = "desc".equals(dir) ? Sort.Direction.DESC : Sort.Direction.ASC;
+        return Sort.by(direction, sort);
+    }
+
+    private static String normalize(String value) {
+        return value == null ? null : value.trim().toLowerCase(Locale.ROOT);
+    }
 }
-
-
