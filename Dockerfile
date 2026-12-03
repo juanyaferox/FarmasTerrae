@@ -1,29 +1,41 @@
-# ========== ETAPA 1: construcción ==========
-FROM eclipse-temurin:21-jdk AS builder
+# ========== Stage 1: build ==========
+FROM eclipse-temurin:21-jdk-noble AS builder
 
 WORKDIR /app
 
-# Copiar todo el proyecto (incluyendo pom.xml, src/, mvnw, .mvn/, etc.)
-COPY . .
+# Maven wrapper and POM first, so the dependency layer is cached until pom.xml changes
+# (mvnw is already executable in git)
+COPY mvnw pom.xml ./
+COPY .mvn .mvn
+RUN ./mvnw -B -q dependency:go-offline
 
-RUN chmod +x mvnw
+# Sources (local secrets, certificates and build output are excluded by .dockerignore)
+COPY src src
+RUN ./mvnw -B -q package -DskipTests
 
-# Ejecutar la compilación usando Maven Wrapper (./mvnw).
-# Si tu proyecto no trae mvnw/.mvn, habría que cambiar esta línea para usar mvn directamente.
-RUN ./mvnw clean package -DskipTests
+# ========== Stage 2: runtime ==========
+FROM eclipse-temurin:21-jre-noble
 
-# ========== ETAPA 2: imagen de ejecución ==========
-FROM eclipse-temurin:21-jre
+# Unprivileged system user; only the logs directory is writable by it.
+# Logback writes its rolling files to ./logs
+RUN groupadd --system app \
+    && useradd --system --gid app --home-dir /app --no-create-home --shell /usr/sbin/nologin app \
+    && install -d -o app -g app /app/logs
 
 WORKDIR /app
 
-# Copiar el JAR empaquetado en la etapa anterior
+# The JAR stays root-owned and read-only for the app user
 COPY --from=builder /app/target/*.jar app.jar
 
-# Exponer el puerto 8080
+USER app
+
 EXPOSE 8080
 
 # Por defecto arranca en perfil "prod"
 ENV SPRING_PROFILES_ACTIVE=prod
+
+# Lightweight liveness probe: a static resource served by Spring MVC (no session, no database)
+HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
+    CMD ["curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/favicon.ico"]
 
 ENTRYPOINT ["java", "-jar", "app.jar"]
